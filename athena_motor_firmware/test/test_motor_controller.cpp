@@ -156,8 +156,8 @@ struct PowerSim {
   static constexpr uint32_t ENCODER_DELAY_MS = 160; // As recorded on the robot
   bool powered = true;
   uint32_t power_on_ms = 0;
-  float encoder_offset_left = 0; // Position is relative to a different zero after a power cycle
-  float encoder_offset_right = 0;
+  float encoder_offset_left = 0.1f; // Position is relative to a different zero after a power cycle
+  float encoder_offset_right = 0.1f;
 
   void restore( float offset_left, float offset_right )
   {
@@ -390,7 +390,7 @@ TEST_F( MotorControllerTest, RotationalFeedForwardOnlyWhenTurning )
     controller.setVelocityFeedForwardGains( 0.3f, 1.2f, 0.3f, 1.2f );
     controller.setRotationalFeedForwardGains( rotational_k_s, rotational_k_s );
     controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
-    step( POSITION_SETTLE_TIME_MS + 100 ); // No torque is commanded before
+    step( 100 );
     controller.setCommand( MotorCommand::Velocity( left, right ) );
     step( 100 );
     EXPECT_EQ( last_left_command.mode, MotorMode::FOC );
@@ -428,7 +428,7 @@ TEST_F( MotorControllerTest, RestartDoesNotReuseBrakingTorque )
 TEST_F( MotorControllerTest, FrictionFeedForwardIsContinuous )
 {
   // Without feedback gains only the feed-forward remains
-  PIDController pid( 0, 0, 0, -30, 30, 1E6f );
+  PIDController pid( 0, 0, 0, -30, 30 );
   pid.setFeedForwardGains( 0.0f, 1.2f );
   pid.computeTorque( 0, 0 );
   auto output = [&]( float goal ) {
@@ -459,6 +459,61 @@ TEST_F( MotorControllerTest, NoTorqueAfterPowerIsRestored )
   step( 3000 );
   EXPECT_NEAR( sim.fl.velocity, 5.0f, 0.6f );
   EXPECT_NEAR( sim.fr.velocity, -5.0f, 0.6f );
+}
+
+TEST_F( MotorControllerTest, EStopWhileDrivingStartsFreshAfterwards )
+{
+  float fresh_start_torque = 0;
+  step( 100 );
+  controller.setCommand( MotorCommand::Velocity( 5, 5 ) );
+  for ( int i = 0; i < 300; ++i ) {
+    step();
+    fresh_start_torque = std::max( fresh_start_torque, last_left_command.torque );
+  }
+  step( 2000 );
+  // Joystick is still pushed forward while the power is cut and restored
+  power.powered = false;
+  step( 1000 );
+  power.restore( 0.21f, 0.37f );
+  for ( int i = 0; i < 600; ++i ) {
+    step();
+    ASSERT_GE( last_left_command.torque, 0.0f ) << "at " << i << "ms";
+    ASSERT_LE( last_left_command.torque, fresh_start_torque + 0.5f ) << "at " << i << "ms";
+  }
+}
+
+TEST_F( MotorControllerTest, ResumeAfterStopRampsFromStandstill )
+{
+  auto peak_launch_torque = [this]() {
+    float peak = 0;
+    controller.setCommand( MotorCommand::Velocity( 5, 5 ) );
+    for ( int i = 0; i < 300; ++i ) {
+      step();
+      peak = std::max( peak, std::abs( last_left_command.torque ) );
+    }
+    return peak;
+  };
+  step( 100 );
+  const float fresh_start_torque = peak_launch_torque();
+  step( 2000 );
+  controller.stop(); // Called by the main loop if there are no commands from the host
+  step( 1000 );
+  EXPECT_LT( peak_launch_torque(), fresh_start_torque + 0.5f );
+}
+
+TEST_F( MotorControllerTest, DoesNotReturnToOldPositionAfterStop )
+{
+  controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
+  step( 500 );
+  controller.stop();
+  step( 100 );
+  for ( MotorState *motor : { &sim.fl, &sim.fr, &sim.rl, &sim.rr } ) motor->position += 0.5f;
+  step( 100 );
+  controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
+  for ( int i = 0; i < 500; ++i ) {
+    step();
+    ASSERT_NE( last_left_command.mode, MotorMode::FOC ) << "at " << i << "ms";
+  }
 }
 
 TEST_F( MotorControllerTest, MotorDampingOnlyInVelocityMode )

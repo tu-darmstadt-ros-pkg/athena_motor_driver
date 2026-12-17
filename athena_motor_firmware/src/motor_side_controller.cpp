@@ -30,8 +30,8 @@ static MotorStatus toMotorStatus( const MotorCommStatus &status )
 }
 
 MotorSideController::MotorSideController()
-    : velocity_pid_( 0, 0, 0, -MOTOR_TORQUE_LIMIT, MOTOR_TORQUE_LIMIT, MAX_TORQUE_CHANGE ),
-      position_pid_( 0, 0, 0, -MOTOR_TORQUE_LIMIT, MOTOR_TORQUE_LIMIT, MAX_TORQUE_CHANGE )
+    : velocity_pid_( 0, 0, 0, -MOTOR_TORQUE_LIMIT, MOTOR_TORQUE_LIMIT ),
+      position_pid_( 0, 0, 0, -MOTOR_TORQUE_LIMIT, MOTOR_TORQUE_LIMIT )
 {
 }
 
@@ -42,6 +42,8 @@ void MotorSideController::updateStatus( const MotorCommStatus &status, uint8_t e
 {
   out_status = toMotorStatus( status );
   out_status.valid &= status.motor_id == expected_motor_id;
+  // Motors report position 0 after power-on until the encoder is ready
+  out_status.valid &= status.position != 0;
   valid_filter.addValue( out_status.valid ? 1 : 0 );
   if ( out_status.valid )
     age = 0;
@@ -69,9 +71,11 @@ bool MotorSideController::isWorking( int timeout_ms ) const
          rear_age_ < static_cast<unsigned long>( timeout_ms );
 }
 
-void MotorSideController::resetPositionFilter() { position_filter_.reset(); }
-
-void MotorSideController::initializePosition() { hold_position_ = position_filter_.getFiltered(); }
+void MotorSideController::resetFilters()
+{
+  position_filter_.reset();
+  velocity_filter_.reset();
+}
 
 float MotorSideController::computeTorque( float target_velocity )
 {
@@ -94,8 +98,9 @@ float MotorSideController::computeTorque( float target_velocity )
   }
 }
 
-void MotorSideController::resetPIDControllers()
+void MotorSideController::resetControl()
 {
+  control_mode_ = ControlMode::NONE;
   velocity_pid_.reset();
   position_pid_.reset();
 }

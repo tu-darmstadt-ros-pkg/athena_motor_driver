@@ -56,6 +56,12 @@ private:
     Torque() = default;
   };
 
+  struct Velocity {
+    float left = 0;
+    float right = 0;
+  };
+
+  void resetVelocityControl( const Velocity &velocity );
   Torque computeTorque();
   void computeMotorCommands( MotorCommCommand &left_command, MotorCommCommand &right_command );
   void sendReceiveBus( std::shared_ptr<MotorComm> &comm, int &reset_skip_count,
@@ -66,17 +72,11 @@ private:
                             const MotorCommCommand &right_command );
   void collectDebugData();
 
-  struct Velocity {
-    float left = 0;
-    float right = 0;
-  };
-
   MotorCommand command_;
   Velocity target_velocity_;
   Torque torque_;
   Velocity velocity_;
   elapsedMicros time_since_last_command_ = 0;
-  elapsedMillis time_since_motors_working_ = 0;
 
   RingBuffer<elapsedMillis, STATUS_AGE_BUFFER_SIZE> status_ages_;
   MotorDebugData debug_data_;

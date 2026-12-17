@@ -86,6 +86,13 @@ float limitTorqueChange( float target_torque, float current_torque, float max_to
 }
 } // namespace
 
+void MotorController::resetVelocityControl( const Velocity &velocity )
+{
+  velocity_ = velocity;
+  left_.resetControl();
+  right_.resetControl();
+}
+
 MotorController::Torque MotorController::computeTorque()
 {
   if ( !initialized_position_ ) {
@@ -93,6 +100,10 @@ MotorController::Torque MotorController::computeTorque()
   }
   // Cap elapsed time to 30 ms to avoid large jumps after long delays
   long elapsed_micros = std::min<long>( time_since_last_command_, 30'000 );
+  if ( command_.mode != MotorCommand::MotorMode::VELOCITY ) {
+    // Continue from the actual velocity when switching back to velocity control
+    resetVelocityControl( { left_.filteredVelocity(), right_.filteredVelocity() } );
+  }
   if ( command_.mode == MotorCommand::MotorMode::TORQUE ) {
     float max_torque_change = MAX_TORQUE_CHANGE * elapsed_micros / 1E6f;
     float torque_left = limitTorqueChange( command_.left, torque_.left, max_torque_change );
@@ -101,6 +112,7 @@ MotorController::Torque MotorController::computeTorque()
     torque_.right = torque_right;
     return { torque_left, torque_right };
   } else if ( command_.mode == MotorCommand::MotorMode::BRAKE ) {
+    torque_ = {};
     return { 0, 0 };
   }
   target_velocity_.left = command_.left;
@@ -183,16 +195,12 @@ void MotorController::computeMotorCommands( MotorCommCommand &left_command,
   const bool right_working = right_.isWorking( MOTOR_STATUS_TIMEOUT_MS );
   if ( !left_working || !right_working ) {
     // At least one motor on each side needs to be working, otherwise we stop
-    velocity_.left = 0;
-    velocity_.right = 0;
     left_command.mode = MotorMode::BRAKE;
     right_command.mode = MotorMode::BRAKE;
-    // Reset all PID controllers so it will not try to jump back to a position when power is restored
-    left_.resetPIDControllers();
-    right_.resetPIDControllers();
+    // Reset all control state so it will not try to jump back to a position when power is restored
+    resetVelocityControl( {} );
+    torque_ = {};
     initialized_position_ = false;
-    time_since_motors_working_ = 0;
-    torque_ = {}; // Do not continue with the torque from before the power was cut
     debug_data_.error = MotorDebugData::Error::NO_MOTOR_STATUS;
   } else {
     Torque torque = computeTorque();
@@ -235,17 +243,13 @@ void MotorController::tryInitializePosition()
   if ( initialized_position_ )
     return;
 
-  left_.resetPositionFilter();
-  right_.resetPositionFilter();
-  if ( time_since_motors_working_ < static_cast<unsigned long>( POSITION_SETTLE_TIME_MS ) )
-    return;
+  left_.resetFilters();
+  right_.resetFilters();
   // If at least one motor on each bus is valid, we can initialize the position
   const bool front_has_valid = left_.frontStatus().valid || right_.frontStatus().valid;
   const bool rear_has_valid = left_.rearStatus().valid || right_.rearStatus().valid;
   if ( front_has_valid && rear_has_valid ) {
     initialized_position_ = true;
-    left_.initializePosition();
-    right_.initializePosition();
   }
 }
 

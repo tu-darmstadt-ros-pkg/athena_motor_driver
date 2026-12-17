@@ -29,17 +29,14 @@ public:
   /// Check if at least one motor (front or rear) is responding within timeout
   bool isWorking( int timeout_ms ) const;
 
-  /// Reset position filter (called while position is not yet initialized)
-  void resetPositionFilter();
-
-  /// Capture current filtered position as the hold position
-  void initializePosition();
+  /// Reset position and velocity filter (called while the motors are not ready)
+  void resetFilters();
 
   /// Compute torque output for the given target velocity using position/velocity PID
   float computeTorque( float target_velocity );
 
-  /// Reset all PID controllers (e.g., on communication loss)
-  void resetPIDControllers();
+  /// Reset all control state
+  void resetControl();
 
   // --- Gain setters ---
   void setPositionPIDGains( float kp, float ki, float kd );
@@ -71,7 +68,7 @@ private:
                      MotorStatus &out_status, MeanFilter<uint8_t, VALID_FILTER_SIZE> &valid_filter,
                      elapsedMillis &age );
 
-  enum class ControlMode { POSITION, VELOCITY };
+  enum class ControlMode { NONE, POSITION, VELOCITY };
 
   MotorStatus front_status_;
   MotorStatus rear_status_;
@@ -85,6 +82,6 @@ private:
   PIDController velocity_pid_;
   PIDController position_pid_;
 
-  ControlMode control_mode_ = ControlMode::POSITION;
+  ControlMode control_mode_ = ControlMode::NONE;
   float hold_position_ = 0;
 };
