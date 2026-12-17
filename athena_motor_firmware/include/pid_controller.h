@@ -4,6 +4,10 @@
 #include "athena_motor_interface/athena_motor_interfaces.h"
 #include <elapsedMillis.h>
 
+//! Feed-forward torque to overcome static friction in the direction of the given velocity.
+//! Fades in up to FRICTION_BLEND_VELOCITY as a torque step would slam the drivetrain through its backlash.
+float staticFrictionTorque( float k_s, float velocity );
+
 class PIDController
 {
 public:

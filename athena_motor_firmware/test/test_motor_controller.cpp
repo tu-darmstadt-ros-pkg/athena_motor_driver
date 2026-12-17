@@ -222,7 +222,7 @@ protected:
     PIDGains pos_gains{ 5.0, 0.0, 0.0 };
     controller.setVelocityPIDGains( vel_gains, vel_gains );
     controller.setPositionPIDGains( pos_gains, pos_gains );
-    controller.setVelocityFeedForwardGains( 0.3f, 0.8f, 0.3f, 0.8f );
+    controller.setVelocityFeedForwardGains( 0.3f, 1.2f, 0.3f, 1.2f );
     controller.setRotationalFeedForwardGains( 2.0f, 2.0f );
 
     std::string test_name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
@@ -338,6 +338,69 @@ TEST_F( MotorControllerTest, SlowStairClimbing )
   EXPECT_FALSE( sim.slipping_on_stairs );
   EXPECT_NEAR( sim.fl.velocity, 2.0f, 0.5f );
   EXPECT_GT( sim.robot_velocity, 0.1f ); // Making progress
+}
+
+TEST_F( MotorControllerTest, RotationalFeedForwardOnlyWhenTurning )
+{
+  // Compares the commanded torque with and without rotational feed-forward right after the launch
+  auto launch_torque = [this]( float left, float right, float rotational_k_s ) {
+    sim = PhysicsSim();
+    controller = MotorController();
+    controller.init( front_comm, rear_comm );
+    PIDGains gains{ 5.0, 0.0, 0.0 };
+    controller.setVelocityPIDGains( gains, gains );
+    controller.setPositionPIDGains( gains, gains );
+    controller.setVelocityFeedForwardGains( 0.3f, 1.2f, 0.3f, 1.2f );
+    controller.setRotationalFeedForwardGains( rotational_k_s, rotational_k_s );
+    controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
+    step( 100 );
+    controller.setCommand( MotorCommand::Velocity( left, right ) );
+    step( 100 );
+    return std::abs( sim.fl.applied_torque );
+  };
+
+  // Straight in both directions: Must not be affected by the rotational gain
+  EXPECT_NEAR( launch_torque( 5, 5, 2.0f ), launch_torque( 5, 5, 0.0f ), 0.2f );
+  EXPECT_NEAR( launch_torque( -5, -5, 2.0f ), launch_torque( -5, -5, 0.0f ), 0.2f );
+  // Turning in place in both directions: Needs the additional torque
+  EXPECT_GT( launch_torque( -5, 5, 2.0f ), launch_torque( -5, 5, 0.0f ) + 0.5f );
+  EXPECT_GT( launch_torque( 5, -5, 2.0f ), launch_torque( 5, -5, 0.0f ) + 0.5f );
+}
+
+TEST_F( MotorControllerTest, RestartDoesNotReuseBrakingTorque )
+{
+  // Rotational feed-forward would mask the stale torque if it was wrongly applied
+  controller.setRotationalFeedForwardGains( 0.0f, 0.0f );
+  controller.setCommand( MotorCommand::Velocity( 5, 5 ) );
+  step( 2000 );
+  controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
+  step( 1500 );
+
+  // Restart in the same direction: After the controller switched to velocity control (~17ms), the
+  // output must build up in driving direction instead of starting from the last braking torque
+  controller.setCommand( MotorCommand::Velocity( 5, 5 ) );
+  step( 20 );
+  for ( int i = 0; i < 100; ++i ) {
+    step();
+    EXPECT_GE( controller.debugData().left_velocity_pid.output, 0.0f ) << "at " << i << "ms";
+    EXPECT_LE( controller.debugData().right_velocity_pid.output, 0.0f ) << "at " << i << "ms";
+  }
+}
+
+TEST_F( MotorControllerTest, FrictionFeedForwardIsContinuous )
+{
+  // Without feedback gains only the feed-forward remains
+  PIDController pid( 0, 0, 0, -30, 30, 1E6f );
+  pid.setFeedForwardGains( 0.0f, 1.2f );
+  pid.computeTorque( 0, 0 );
+  auto output = [&]( float goal ) {
+    simulated_micros += 2000;
+    return pid.computeTorque( goal, 0 );
+  };
+  EXPECT_LT( output( 0.11f ), 0.3f ); // No step when leaving the dead zone
+  EXPECT_GT( output( -0.11f ), -0.3f );
+  EXPECT_FLOAT_EQ( output( 1.0f ), 1.2f ); // Full friction compensation once moving
+  EXPECT_FLOAT_EQ( output( -1.0f ), -1.2f );
 }
 
 int main( int argc, char **argv )

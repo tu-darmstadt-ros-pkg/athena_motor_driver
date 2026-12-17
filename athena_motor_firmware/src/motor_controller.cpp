@@ -136,8 +136,8 @@ MotorController::Torque MotorController::computeTorque()
     right_torque = 0;
   }
 
-  // Detect rotation: wheels moving in opposite directions (or one moving, one still)
-  const bool is_rotating = ( velocity_.left * velocity_.right < 0 ) ||
+  // Detect rotation: tracks moving in opposite directions (or one moving, one still)
+  const bool is_rotating = ( velocity_.left * velocity_.right > 0 ) ||
                            ( std::abs( velocity_.left ) > VELOCITY_DEAD_ZONE &&
                              std::abs( velocity_.right ) < VELOCITY_DEAD_ZONE ) ||
                            ( std::abs( velocity_.right ) > VELOCITY_DEAD_ZONE &&
@@ -145,9 +145,9 @@ MotorController::Torque MotorController::computeTorque()
 
   if ( is_rotating ) {
     if ( std::abs( velocity_.left ) > VELOCITY_DEAD_ZONE )
-      left_torque += std::copysign( rotational_feed_forward_k_s_left_, velocity_.left );
+      left_torque += staticFrictionTorque( rotational_feed_forward_k_s_left_, velocity_.left );
     if ( std::abs( velocity_.right ) > VELOCITY_DEAD_ZONE )
-      right_torque += std::copysign( rotational_feed_forward_k_s_right_, velocity_.right );
+      right_torque += staticFrictionTorque( rotational_feed_forward_k_s_right_, velocity_.right );
   }
 
   const float max_torque_change = MAX_TORQUE_CHANGE * elapsed_micros / 1E6f;

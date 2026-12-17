@@ -39,6 +39,7 @@ static constexpr float MAX_ACCELERATION = 6.0f;                // rad/s^2
 static constexpr float MAX_DECELERATION = 16.0f;               // rad/s^2
 static constexpr float VELOCITY_DEAD_ZONE = 0.1f;              // rad/s, below this -> position hold
 static constexpr float FEED_FORWARD_DEAD_ZONE = 0.1f;          // Goal threshold for feed-forward
+static constexpr float FRICTION_BLEND_VELOCITY = 0.5f; // rad/s, full friction feed-forward above
 
 // ============================================================
 // Communication recovery
@@ -58,7 +59,7 @@ static constexpr float POSITION_UPPER_END = 176.752930f;
 // ============================================================
 // Velocity filter
 // ============================================================
-static constexpr int VELOCITY_FILTER_WINDOW_SIZE = 50;        // ~100ms averaging window at 500 Hz
+static constexpr int VELOCITY_FILTER_WINDOW_SIZE = 25;        // ~50ms averaging window at 500 Hz
 static constexpr float MAX_PLAUSIBLE_POSITION_CHANGE = 0.35f; // rad (~20 deg), sanity check
 static constexpr int MAX_MEASUREMENT_AGE_US = 6000;           // Discard stale measurements
 
