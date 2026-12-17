@@ -21,6 +21,7 @@ static constexpr int MAIN_LOOP_PERIOD_US = 2000;   // 500 Hz control loop
 static constexpr int COMMAND_TIMEOUT_MS = 200;     // Stop motors if no host command
 static constexpr int MOTOR_STATUS_TIMEOUT_MS = 20; // Motor considered dead
 static constexpr int STARTUP_DELAY_MS = 20;
+static constexpr int POSITION_SETTLE_TIME_MS = 500;
 static constexpr int REBOOT_DELAY_MS = 10;
 
 // ============================================================
@@ -30,6 +31,13 @@ static constexpr float MAX_PLAUSIBLE_TORQUE_COMMAND = 60.0f; // Nm
 static constexpr float MOTOR_TORQUE_LIMIT = 30.0f;           // Nm
 static constexpr float MAX_TORQUE_CHANGE = 150.0f;           // Nm/s
 static constexpr float MIN_TORQUE_FOR_FOC = 0.5f;            // Below this -> BRAKE mode
+
+// ============================================================
+// Motor-side damping
+// ============================================================
+static constexpr float MOTOR_DAMPING = 1.5f; // Nm/(rad/s)
+static constexpr float MAX_MOTOR_VELOCITY_COMMAND =
+    28.0f; // rad/s, limited by int16 in motor protocol
 
 // ============================================================
 // Velocity / acceleration limits

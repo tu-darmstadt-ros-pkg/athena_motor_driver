@@ -159,11 +159,15 @@ MotorController::Torque MotorController::computeTorque()
   return { left_torque, right_torque };
 }
 
-static void setCommandFromTorque( MotorCommCommand &command, float torque )
+static void setCommandFromTorque( MotorCommCommand &command, float torque, float filtered_velocity,
+                                  float damping )
 {
   if ( std::abs( torque ) > MotorController::MIN_TORQUE ) {
     command.mode = MotorMode::FOC;
     command.torque = constrain( torque, -MOTOR_TORQUE_LIMIT, MOTOR_TORQUE_LIMIT );
+    command.velocity =
+        constrain( filtered_velocity, -MAX_MOTOR_VELOCITY_COMMAND, MAX_MOTOR_VELOCITY_COMMAND );
+    command.k_w = damping;
   } else {
     command.mode = MotorMode::BRAKE;
     command.torque = 0;
@@ -187,11 +191,16 @@ void MotorController::computeMotorCommands( MotorCommCommand &left_command,
     left_.resetPIDControllers();
     right_.resetPIDControllers();
     initialized_position_ = false;
+    time_since_motors_working_ = 0;
+    torque_ = {}; // Do not continue with the torque from before the power was cut
     debug_data_.error = MotorDebugData::Error::NO_MOTOR_STATUS;
   } else {
     Torque torque = computeTorque();
-    setCommandFromTorque( left_command, initialized_position_ ? torque.left : 0 );
-    setCommandFromTorque( right_command, initialized_position_ ? torque.right : 0 );
+    const float damping = command_.mode == MotorCommand::MotorMode::VELOCITY ? MOTOR_DAMPING : 0.0f;
+    setCommandFromTorque( left_command, initialized_position_ ? torque.left : 0,
+                          left_.filteredVelocity(), damping );
+    setCommandFromTorque( right_command, initialized_position_ ? torque.right : 0,
+                          right_.filteredVelocity(), damping );
   }
   time_since_last_command_ = 0;
 }
@@ -228,6 +237,8 @@ void MotorController::tryInitializePosition()
 
   left_.resetPositionFilter();
   right_.resetPositionFilter();
+  if ( time_since_motors_working_ < static_cast<unsigned long>( POSITION_SETTLE_TIME_MS ) )
+    return;
   // If at least one motor on each bus is valid, we can initialize the position
   const bool front_has_valid = left_.frontStatus().valid || right_.frontStatus().valid;
   const bool rear_has_valid = left_.rearStatus().valid || right_.rearStatus().valid;

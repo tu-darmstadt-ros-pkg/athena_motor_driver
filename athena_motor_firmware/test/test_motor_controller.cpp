@@ -151,6 +151,31 @@ struct PhysicsSim {
 
 PhysicsSim sim;
 
+//! Simulates cutting and restoring the motor power, e.g., using the e-stop
+struct PowerSim {
+  static constexpr uint32_t ENCODER_DELAY_MS = 160; // As recorded on the robot
+  bool powered = true;
+  uint32_t power_on_ms = 0;
+  float encoder_offset_left = 0; // Position is relative to a different zero after a power cycle
+  float encoder_offset_right = 0;
+
+  void restore( float offset_left, float offset_right )
+  {
+    powered = true;
+    power_on_ms = simulated_millis;
+    encoder_offset_left = offset_left;
+    encoder_offset_right = offset_right;
+  }
+
+  bool encoderReady() const
+  {
+    return power_on_ms == 0 || simulated_millis - power_on_ms >= ENCODER_DELAY_MS;
+  }
+};
+
+PowerSim power;
+MotorCommCommand last_left_command;
+
 MotorComm::MotorComm( HardwareSerialIMXRT *serial, int direction_pin, MotorType type )
     : serial_( serial ), direction_pin_( direction_pin ), type_( type )
 {
@@ -164,6 +189,13 @@ void MotorComm::sendReceive( const MotorCommCommand &left_command,
                              const MotorCommCommand &right_command, MotorCommStatus &left_status,
                              MotorCommStatus &right_status )
 {
+  last_left_command = left_command;
+  if ( !power.powered ) {
+    sim.fl.applied_torque = sim.fr.applied_torque = 0;
+    sim.rl.applied_torque = sim.rr.applied_torque = 0;
+    left_status = right_status = {};
+    return;
+  }
 
   MotorState *ml = nullptr;
   MotorState *mr = nullptr;
@@ -178,10 +210,13 @@ void MotorComm::sendReceive( const MotorCommCommand &left_command,
 
   // Commands apply immediately (with jitter/latency it would be better to delay this too,
   // but motor drivers usually have low TX latency).
-  ml->applied_torque =
-      left_command.mode == MotorMode::FOC ? left_command.torque : -ml->velocity * 2.0f;
-  mr->applied_torque =
-      right_command.mode == MotorMode::FOC ? right_command.torque : -mr->velocity * 2.0f;
+  auto compute_torque = []( const MotorCommCommand &command, const MotorState &state ) {
+    if ( command.mode != MotorMode::FOC )
+      return -state.velocity * 2.0f;
+    return command.torque + command.k_w * ( command.velocity - state.velocity );
+  };
+  ml->applied_torque = compute_torque( left_command, *ml );
+  mr->applied_torque = compute_torque( right_command, *mr );
 
   // Status is delayed
   auto delayed = sim.getDelayedState();
@@ -191,13 +226,14 @@ void MotorComm::sendReceive( const MotorCommCommand &left_command,
   left_status.valid = true;
   left_status.motor_id = left_command.motor_id;
   left_status.mode = left_command.mode;
-  left_status.position = dml->position;
+  // The motors already send valid replies with position 0 before the encoder is ready
+  left_status.position = power.encoderReady() ? dml->position + power.encoder_offset_left : 0;
   left_status.velocity_high = dml->velocity;
 
   right_status.valid = true;
   right_status.motor_id = right_command.motor_id;
   right_status.mode = right_command.mode;
-  right_status.position = dmr->position;
+  right_status.position = power.encoderReady() ? dmr->position + power.encoder_offset_right : 0;
   right_status.velocity_high = dmr->velocity;
 }
 
@@ -214,6 +250,7 @@ protected:
 
     controller.init( front_comm, rear_comm );
     sim = PhysicsSim(); // Reset sim
+    power = PowerSim();
     simulated_micros = 0;
     simulated_millis = 0;
 
@@ -353,9 +390,10 @@ TEST_F( MotorControllerTest, RotationalFeedForwardOnlyWhenTurning )
     controller.setVelocityFeedForwardGains( 0.3f, 1.2f, 0.3f, 1.2f );
     controller.setRotationalFeedForwardGains( rotational_k_s, rotational_k_s );
     controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
-    step( 100 );
+    step( POSITION_SETTLE_TIME_MS + 100 ); // No torque is commanded before
     controller.setCommand( MotorCommand::Velocity( left, right ) );
     step( 100 );
+    EXPECT_EQ( last_left_command.mode, MotorMode::FOC );
     return std::abs( sim.fl.applied_torque );
   };
 
@@ -401,6 +439,43 @@ TEST_F( MotorControllerTest, FrictionFeedForwardIsContinuous )
   EXPECT_GT( output( -0.11f ), -0.3f );
   EXPECT_FLOAT_EQ( output( 1.0f ), 1.2f ); // Full friction compensation once moving
   EXPECT_FLOAT_EQ( output( -1.0f ), -1.2f );
+}
+
+TEST_F( MotorControllerTest, NoTorqueAfterPowerIsRestored )
+{
+  controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
+  step( 1000 );
+  power.powered = false;
+  step( 500 );
+  power.restore( 0.21f, 0.37f ); // Positions recorded when the power was restored on the robot
+  for ( int i = 0; i < 2000; ++i ) {
+    step();
+    ASSERT_NE( last_left_command.mode, MotorMode::FOC ) << "at " << i << "ms";
+    ASSERT_NEAR( sim.fl.applied_torque, 0.0f, 0.01f ) << "at " << i << "ms";
+    ASSERT_NEAR( sim.fr.applied_torque, 0.0f, 0.01f ) << "at " << i << "ms";
+  }
+  // Has to be able to drive afterwards
+  controller.setCommand( MotorCommand::Velocity( 5, 5 ) );
+  step( 3000 );
+  EXPECT_NEAR( sim.fl.velocity, 5.0f, 0.6f );
+  EXPECT_NEAR( sim.fr.velocity, -5.0f, 0.6f );
+}
+
+TEST_F( MotorControllerTest, MotorDampingOnlyInVelocityMode )
+{
+  controller.setCommand( MotorCommand::Velocity( 5, 5 ) );
+  step( 1500 );
+  ASSERT_EQ( last_left_command.mode, MotorMode::FOC );
+  EXPECT_FLOAT_EQ( last_left_command.k_w, MOTOR_DAMPING );
+  // Damps around the measured velocity so it does not change the steady-state torque
+  EXPECT_NEAR( last_left_command.velocity, sim.fl.velocity, 0.5f );
+
+  // Torque commands have to be forwarded unmodified
+  controller.setCommand( MotorCommand::Torque( 3, 3 ) );
+  step( 500 );
+  ASSERT_EQ( last_left_command.mode, MotorMode::FOC );
+  EXPECT_FLOAT_EQ( last_left_command.k_w, 0.0f );
+  EXPECT_FLOAT_EQ( last_left_command.torque, 3.0f );
 }
 
 int main( int argc, char **argv )

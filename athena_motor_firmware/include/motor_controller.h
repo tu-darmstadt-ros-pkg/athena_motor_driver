@@ -76,6 +76,7 @@ private:
   Torque torque_;
   Velocity velocity_;
   elapsedMicros time_since_last_command_ = 0;
+  elapsedMillis time_since_motors_working_ = 0;
 
   RingBuffer<elapsedMillis, STATUS_AGE_BUFFER_SIZE> status_ages_;
   MotorDebugData debug_data_;
