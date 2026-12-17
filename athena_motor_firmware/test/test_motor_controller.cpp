@@ -259,8 +259,8 @@ protected:
     PIDGains pos_gains{ 5.0, 0.0, 0.0 };
     controller.setVelocityPIDGains( vel_gains, vel_gains );
     controller.setPositionPIDGains( pos_gains, pos_gains );
-    controller.setVelocityFeedForwardGains( 0.3f, 1.2f, 0.3f, 1.2f );
-    controller.setRotationalFeedForwardGains( 2.0f, 2.0f );
+    controller.setVelocityFeedForwardGains( 0.4f, 2.5f, 0.4f, 2.5f );
+    controller.setRotationalFeedForwardGains( 3.5f, 3.5f );
 
     std::string test_name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
     log_file.open( test_name + ".csv" );
@@ -387,7 +387,7 @@ TEST_F( MotorControllerTest, RotationalFeedForwardOnlyWhenTurning )
     PIDGains gains{ 5.0, 0.0, 0.0 };
     controller.setVelocityPIDGains( gains, gains );
     controller.setPositionPIDGains( gains, gains );
-    controller.setVelocityFeedForwardGains( 0.3f, 1.2f, 0.3f, 1.2f );
+    controller.setVelocityFeedForwardGains( 0.4f, 2.5f, 0.4f, 2.5f );
     controller.setRotationalFeedForwardGains( rotational_k_s, rotational_k_s );
     controller.setCommand( MotorCommand::Velocity( 0, 0 ) );
     step( 100 );
@@ -403,6 +403,37 @@ TEST_F( MotorControllerTest, RotationalFeedForwardOnlyWhenTurning )
   // Turning in place in both directions: Needs the additional torque
   EXPECT_GT( launch_torque( -5, 5, 2.0f ), launch_torque( -5, 5, 0.0f ) + 0.5f );
   EXPECT_GT( launch_torque( 5, -5, 2.0f ), launch_torque( 5, -5, 0.0f ) + 0.5f );
+}
+
+TEST_F( MotorControllerTest, RotationalFeedForwardFadesInWhileSteering )
+{
+  // Only the rotational feed-forward remains
+  controller.setVelocityPIDGains( PIDGains{ 0, 0, 0 }, PIDGains{ 0, 0, 0 } );
+  controller.setVelocityFeedForwardGains( 0.0f, 0.0f, 0.0f, 0.0f );
+  controller.setRotationalFeedForwardGains( 3.5f, 3.5f );
+  auto left_torque = [this]( float left, float right ) {
+    controller.setCommand( MotorCommand::Velocity( left, right ) );
+    step( 2000 );
+    return controller.update().front_left.target_torque;
+  };
+  EXPECT_NEAR( left_torque( 5, 5 ), 0.0f, 0.01f );
+  EXPECT_NEAR( left_torque( 5, 2.5 ), 1.75f, 0.01f ); // Faster track in a curve
+  EXPECT_NEAR( left_torque( 2.5, 5 ), 0.0f, 0.01f );  // Slower track is pulled along
+  EXPECT_NEAR( left_torque( 5, -5 ), 3.5f, 0.01f );
+  EXPECT_NEAR( left_torque( -5, 5 ), -3.5f, 0.01f );
+
+  // Steering until the right track runs backwards must not step the torque of the left track
+  float last_torque = left_torque( 5, 5 );
+  controller.setCommand( MotorCommand::Velocity( 5, -5 ) );
+  for ( int i = 0; i < 1500; ++i ) {
+    step();
+    const float torque = last_left_command.mode == MotorMode::FOC ? last_left_command.torque : 0;
+    // Nothing is commanded below MIN_TORQUE
+    EXPECT_LT( std::abs( torque - last_torque ), MotorController::MIN_TORQUE + 0.05f )
+        << "at " << i << "ms";
+    last_torque = torque;
+  }
+  EXPECT_NEAR( last_torque, 3.5f, 0.01f );
 }
 
 TEST_F( MotorControllerTest, RestartDoesNotReuseBrakingTorque )

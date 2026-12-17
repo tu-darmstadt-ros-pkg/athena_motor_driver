@@ -84,6 +84,14 @@ float limitTorqueChange( float target_torque, float current_torque, float max_to
   }
   return current_torque + std::copysign( max_torque_change, target_torque - current_torque );
 }
+
+float turningFrictionTorque( float k_s, float velocity, float other_velocity )
+{
+  if ( std::abs( velocity ) <= VELOCITY_DEAD_ZONE )
+    return 0;
+  const float turn_ratio = constrain( 1.0f + other_velocity / velocity, 0.0f, 1.0f );
+  return turn_ratio * staticFrictionTorque( k_s, velocity );
+}
 } // namespace
 
 void MotorController::resetVelocityControl( const Velocity &velocity )
@@ -148,19 +156,10 @@ MotorController::Torque MotorController::computeTorque()
     right_torque = 0;
   }
 
-  // Detect rotation: tracks moving in opposite directions (or one moving, one still)
-  const bool is_rotating = ( velocity_.left * velocity_.right > 0 ) ||
-                           ( std::abs( velocity_.left ) > VELOCITY_DEAD_ZONE &&
-                             std::abs( velocity_.right ) < VELOCITY_DEAD_ZONE ) ||
-                           ( std::abs( velocity_.right ) > VELOCITY_DEAD_ZONE &&
-                             std::abs( velocity_.left ) < VELOCITY_DEAD_ZONE );
-
-  if ( is_rotating ) {
-    if ( std::abs( velocity_.left ) > VELOCITY_DEAD_ZONE )
-      left_torque += staticFrictionTorque( rotational_feed_forward_k_s_left_, velocity_.left );
-    if ( std::abs( velocity_.right ) > VELOCITY_DEAD_ZONE )
-      right_torque += staticFrictionTorque( rotational_feed_forward_k_s_right_, velocity_.right );
-  }
+  left_torque +=
+      turningFrictionTorque( rotational_feed_forward_k_s_left_, velocity_.left, velocity_.right );
+  right_torque +=
+      turningFrictionTorque( rotational_feed_forward_k_s_right_, velocity_.right, velocity_.left );
 
   const float max_torque_change = MAX_TORQUE_CHANGE * elapsed_micros / 1E6f;
   left_torque = limitTorqueChange( left_torque, torque_.left, max_torque_change );
