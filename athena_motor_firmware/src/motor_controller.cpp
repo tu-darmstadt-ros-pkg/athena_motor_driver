@@ -84,7 +84,22 @@ float limitTorqueChange( float target_torque, float current_torque, float max_to
   }
   return current_torque + std::copysign( max_torque_change, target_torque - current_torque );
 }
+
+float turningFrictionTorque( float k_s, float velocity, float other_velocity )
+{
+  if ( std::abs( velocity ) <= VELOCITY_DEAD_ZONE )
+    return 0;
+  const float turn_ratio = constrain( 1.0f + other_velocity / velocity, 0.0f, 1.0f );
+  return turn_ratio * staticFrictionTorque( k_s, velocity );
+}
 } // namespace
+
+void MotorController::resetVelocityControl( const Velocity &velocity )
+{
+  velocity_ = velocity;
+  left_.resetControl();
+  right_.resetControl();
+}
 
 MotorController::Torque MotorController::computeTorque()
 {
@@ -93,6 +108,10 @@ MotorController::Torque MotorController::computeTorque()
   }
   // Cap elapsed time to 30 ms to avoid large jumps after long delays
   long elapsed_micros = std::min<long>( time_since_last_command_, 30'000 );
+  if ( command_.mode != MotorCommand::MotorMode::VELOCITY ) {
+    // Continue from the actual velocity when switching back to velocity control
+    resetVelocityControl( { left_.filteredVelocity(), right_.filteredVelocity() } );
+  }
   if ( command_.mode == MotorCommand::MotorMode::TORQUE ) {
     float max_torque_change = MAX_TORQUE_CHANGE * elapsed_micros / 1E6f;
     float torque_left = limitTorqueChange( command_.left, torque_.left, max_torque_change );
@@ -101,6 +120,7 @@ MotorController::Torque MotorController::computeTorque()
     torque_.right = torque_right;
     return { torque_left, torque_right };
   } else if ( command_.mode == MotorCommand::MotorMode::BRAKE ) {
+    torque_ = {};
     return { 0, 0 };
   }
   target_velocity_.left = command_.left;
@@ -136,19 +156,10 @@ MotorController::Torque MotorController::computeTorque()
     right_torque = 0;
   }
 
-  // Detect rotation: wheels moving in opposite directions (or one moving, one still)
-  const bool is_rotating = ( velocity_.left * velocity_.right < 0 ) ||
-                           ( std::abs( velocity_.left ) > VELOCITY_DEAD_ZONE &&
-                             std::abs( velocity_.right ) < VELOCITY_DEAD_ZONE ) ||
-                           ( std::abs( velocity_.right ) > VELOCITY_DEAD_ZONE &&
-                             std::abs( velocity_.left ) < VELOCITY_DEAD_ZONE );
-
-  if ( is_rotating ) {
-    if ( std::abs( velocity_.left ) > VELOCITY_DEAD_ZONE )
-      left_torque += std::copysign( rotational_feed_forward_k_s_left_, velocity_.left );
-    if ( std::abs( velocity_.right ) > VELOCITY_DEAD_ZONE )
-      right_torque += std::copysign( rotational_feed_forward_k_s_right_, velocity_.right );
-  }
+  left_torque +=
+      turningFrictionTorque( rotational_feed_forward_k_s_left_, velocity_.left, velocity_.right );
+  right_torque +=
+      turningFrictionTorque( rotational_feed_forward_k_s_right_, velocity_.right, velocity_.left );
 
   const float max_torque_change = MAX_TORQUE_CHANGE * elapsed_micros / 1E6f;
   left_torque = limitTorqueChange( left_torque, torque_.left, max_torque_change );
@@ -159,11 +170,15 @@ MotorController::Torque MotorController::computeTorque()
   return { left_torque, right_torque };
 }
 
-static void setCommandFromTorque( MotorCommCommand &command, float torque )
+static void setCommandFromTorque( MotorCommCommand &command, float torque, float filtered_velocity,
+                                  float damping )
 {
   if ( std::abs( torque ) > MotorController::MIN_TORQUE ) {
     command.mode = MotorMode::FOC;
     command.torque = constrain( torque, -MOTOR_TORQUE_LIMIT, MOTOR_TORQUE_LIMIT );
+    command.velocity =
+        constrain( filtered_velocity, -MAX_MOTOR_VELOCITY_COMMAND, MAX_MOTOR_VELOCITY_COMMAND );
+    command.k_w = damping;
   } else {
     command.mode = MotorMode::BRAKE;
     command.torque = 0;
@@ -179,19 +194,20 @@ void MotorController::computeMotorCommands( MotorCommCommand &left_command,
   const bool right_working = right_.isWorking( MOTOR_STATUS_TIMEOUT_MS );
   if ( !left_working || !right_working ) {
     // At least one motor on each side needs to be working, otherwise we stop
-    velocity_.left = 0;
-    velocity_.right = 0;
     left_command.mode = MotorMode::BRAKE;
     right_command.mode = MotorMode::BRAKE;
-    // Reset all PID controllers so it will not try to jump back to a position when power is restored
-    left_.resetPIDControllers();
-    right_.resetPIDControllers();
+    // Reset all control state so it will not try to jump back to a position when power is restored
+    resetVelocityControl( {} );
+    torque_ = {};
     initialized_position_ = false;
     debug_data_.error = MotorDebugData::Error::NO_MOTOR_STATUS;
   } else {
     Torque torque = computeTorque();
-    setCommandFromTorque( left_command, initialized_position_ ? torque.left : 0 );
-    setCommandFromTorque( right_command, initialized_position_ ? torque.right : 0 );
+    const float damping = command_.mode == MotorCommand::MotorMode::VELOCITY ? MOTOR_DAMPING : 0.0f;
+    setCommandFromTorque( left_command, initialized_position_ ? torque.left : 0,
+                          left_.filteredVelocity(), damping );
+    setCommandFromTorque( right_command, initialized_position_ ? torque.right : 0,
+                          right_.filteredVelocity(), damping );
   }
   time_since_last_command_ = 0;
 }
@@ -226,15 +242,13 @@ void MotorController::tryInitializePosition()
   if ( initialized_position_ )
     return;
 
-  left_.resetPositionFilter();
-  right_.resetPositionFilter();
+  left_.resetFilters();
+  right_.resetFilters();
   // If at least one motor on each bus is valid, we can initialize the position
   const bool front_has_valid = left_.frontStatus().valid || right_.frontStatus().valid;
   const bool rear_has_valid = left_.rearStatus().valid || right_.rearStatus().valid;
   if ( front_has_valid && rear_has_valid ) {
     initialized_position_ = true;
-    left_.initializePosition();
-    right_.initializePosition();
   }
 }
 

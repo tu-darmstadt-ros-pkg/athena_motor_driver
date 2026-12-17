@@ -32,6 +32,13 @@ static constexpr float MAX_TORQUE_CHANGE = 150.0f;           // Nm/s
 static constexpr float MIN_TORQUE_FOR_FOC = 0.5f;            // Below this -> BRAKE mode
 
 // ============================================================
+// Motor-side damping
+// ============================================================
+static constexpr float MOTOR_DAMPING = 1.5f; // Nm/(rad/s)
+static constexpr float MAX_MOTOR_VELOCITY_COMMAND =
+    28.0f; // rad/s, limited by int16 in motor protocol
+
+// ============================================================
 // Velocity / acceleration limits
 // ============================================================
 static constexpr float MAX_PLAUSIBLE_VELOCITY_COMMAND = 30.0f; // rad/s
@@ -39,6 +46,7 @@ static constexpr float MAX_ACCELERATION = 6.0f;                // rad/s^2
 static constexpr float MAX_DECELERATION = 16.0f;               // rad/s^2
 static constexpr float VELOCITY_DEAD_ZONE = 0.1f;              // rad/s, below this -> position hold
 static constexpr float FEED_FORWARD_DEAD_ZONE = 0.1f;          // Goal threshold for feed-forward
+static constexpr float FRICTION_BLEND_VELOCITY = 0.5f; // rad/s, full friction feed-forward above
 
 // ============================================================
 // Communication recovery
@@ -58,7 +66,7 @@ static constexpr float POSITION_UPPER_END = 176.752930f;
 // ============================================================
 // Velocity filter
 // ============================================================
-static constexpr int VELOCITY_FILTER_WINDOW_SIZE = 50;        // ~100ms averaging window at 500 Hz
+static constexpr int VELOCITY_FILTER_WINDOW_SIZE = 25;        // ~50ms averaging window at 500 Hz
 static constexpr float MAX_PLAUSIBLE_POSITION_CHANGE = 0.35f; // rad (~20 deg), sanity check
 static constexpr int MAX_MEASUREMENT_AGE_US = 6000;           // Discard stale measurements
 

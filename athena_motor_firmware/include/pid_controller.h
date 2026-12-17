@@ -4,16 +4,17 @@
 #include "athena_motor_interface/athena_motor_interfaces.h"
 #include <elapsedMillis.h>
 
+//! Feed-forward torque to overcome static friction in the direction of the given velocity.
+//! Fades in up to FRICTION_BLEND_VELOCITY as a torque step would slam the drivetrain through its backlash.
+float staticFrictionTorque( float k_s, float velocity );
+
 class PIDController
 {
 public:
   /*
    * @param max_output Maximum torque output (Nm). This should be set to the maximum torque you want to allow the controller to command.
-   * @param max_output_change Maximum change in output (Nm/s). This is used to limit acceleration and prevent
-   *          sudden jumps in torque which can cause mechanical stress and instability.
    */
-  PIDController( float kp, float ki, float kd, float min_output, float max_output,
-                 float max_output_change );
+  PIDController( float kp, float ki, float kd, float min_output, float max_output );
   void setGains( float kp, float ki, float kd );
   void setOutputLimits( float min_output, float max_output );
   void setFeedForwardGains( float k_v, float k_s );
@@ -32,9 +33,6 @@ private:
   float kd_;
   float max_output_;
   float min_output_;
-  float max_output_change_;
-  float last_input_ = 0;
-  float last_output_ = 0;
   float integral_ = 0;
   float last_error_ = 0;
   bool first_compute_;

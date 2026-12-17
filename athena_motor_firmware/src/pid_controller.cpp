@@ -1,10 +1,14 @@
 #include "pid_controller.h"
 #include "config.h"
 
-PIDController::PIDController( float kp, float ki, float kd, float min_output, float max_output,
-                              float max_output_change )
+float staticFrictionTorque( float k_s, float velocity )
+{
+  return k_s * constrain( velocity / FRICTION_BLEND_VELOCITY, -1.0f, 1.0f );
+}
+
+PIDController::PIDController( float kp, float ki, float kd, float min_output, float max_output )
     : kp_( kp ), ki_( ki ), kd_( kd ), max_output_( max_output ), min_output_( min_output ),
-      max_output_change_( max_output_change ), first_compute_( true )
+      first_compute_( true )
 {
 }
 
@@ -30,7 +34,6 @@ void PIDController::setFeedForwardGains( float k_v, float k_s )
 
 void PIDController::reset()
 {
-  last_input_ = 0;
   integral_ = 0;
   last_error_ = 0;
   first_compute_ = true;
@@ -41,7 +44,6 @@ float PIDController::computeTorque( float goal, float current )
   float dt = float( elapsed_ ) / 1E6f;
   elapsed_ = 0;
   if ( first_compute_ ) {
-    last_input_ = current;
     dt = 0;
     first_compute_ = false;
   }
@@ -54,22 +56,18 @@ float PIDController::computeTorque( float goal, float current )
   debug_data_.raw_output = output;
 
   // Feed-forward control: Add physics-based estimate to reduce PID workload and stick-slip effects
-  // Formula: feed_forward = (target_velocity * k_v) + (sign(target_velocity) * k_s)
+  // Formula: feed_forward = (target_velocity * k_v) + staticFrictionTorque(k_s, target_velocity)
   // k_v: Velocity gain - proportional to target velocity
   // k_s: Static friction gain - constant "push" to overcome static friction (only when velocity != 0)
   if ( std::abs( goal ) > FEED_FORWARD_DEAD_ZONE ) {
     float feed_forward = goal * feed_forward_k_v_;
-    feed_forward += std::copysign( feed_forward_k_s_, goal );
+    feed_forward += staticFrictionTorque( feed_forward_k_s_, goal );
     output += feed_forward;
   }
 
-  const float max_output_change = max_output_change_ * dt;
-  output = constrain( output, last_output_ - max_output_change, last_output_ + max_output_change );
   output = constrain( output, min_output_, max_output_ );
 
-  last_input_ = current;
   last_error_ = error;
-  last_output_ = output;
 
   debug_data_.goal = goal;
   debug_data_.current = current;
